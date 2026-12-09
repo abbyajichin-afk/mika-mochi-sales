@@ -448,16 +448,84 @@ async function deleteSalesReport(key) {
 
 // Load reports by date
 async function loadReportsByDate(date) {
-  const res = await supaFetch('GET', `schedule?id=like.sales_report_${date}_*&order=updated_at.desc`);
-  return (res || []).map(r => ({ ...r.data, _dbKey: r.id })).filter(Boolean);
+  const [res, pos] = await Promise.all([supaFetch('GET', `schedule?id=like.sales_report_${date}_*&order=updated_at.desc`), loadPosReports(date, date)]);
+  return (res || []).map(r => ({ ...r.data, _dbKey: r.id })).filter(Boolean).concat(pos);
 }
 
 // Load reports by date range
 async function loadReportsByRange(startDate, endDate) {
-  const res = await supaFetch('GET', `schedule?id=like.sales_report_*&order=updated_at.desc`);
-  if (!res) return [];
-  return res.map(r => r.data).filter(d => d && d.date >= startDate && d.date <= endDate);
+  const [res, pos] = await Promise.all([supaFetch('GET', `schedule?id=like.sales_report_*&order=updated_at.desc`), loadPosReports(startDate, endDate)]);
+  return (res || []).map(r => r.data).filter(d => d && d.date >= startDate && d.date <= endDate).concat(pos);
 }
+
+// ── CAFE (POS) ────────────────────────────────────────────────────────────────
+// Mika Mochi Cafe sells through the POS (pos.html in the Internal App repo). Its sales are read here
+// automatically and turned into one daily report per day, in the same shape as a booth report.
+// These reports are read-only: nothing is keyed in or saved for the cafe in this app.
+const POS_SHOP_ID = 'pos-cafe';
+let _posShopName = null;
+async function posShopName() {
+  if (_posShopName) return _posShopName;
+  const r = await supaFetch('GET', 'mm_pos_settings?key=eq.shop_name&select=value');
+  const v = r && r[0] && r[0].value;
+  _posShopName = (typeof v === 'string' && v.trim()) ? v.trim() : 'Mika Mochi Cafe';
+  return _posShopName;
+}
+function posPlain(m) { const o = {}; Object.entries(m || {}).forEach(([k, q]) => { const kk = k.startsWith('bites|') ? 'bites' : k.startsWith('daifuku|') ? 'daifuku' : 'other'; o[kk] = (o[kk] || 0) + (+q || 0); }); return o; }
+async function loadPosReports(startDate, endDate) {
+  const [sales, days, name] = await Promise.all([
+    supaFetch('GET', `mm_pos_sales?sale_date=gte.${startDate}&sale_date=lte.${endDate}&select=sale_date,items,total,payment_method,cash_received,voided,rewards&limit=20000`),
+    supaFetch('GET', `mm_pos_stock_days?stock_date=gte.${startDate}&stock_date=lte.${endDate}&select=stock_date,receipts,discard,consume,closed`),
+    posShopName()
+  ]);
+  if (!sales && !days) return [];
+  const byDate = {};
+  const day = d => byDate[d] || (byDate[d] = { date: d, dSold: 0, dAmt: 0, bSold: 0, bAmt: 0, oSold: 0, oAmt: 0, cash: 0, qr: 0, total: 0, txn: 0, voids: 0, freebies: 0, items: {}, stock: null });
+  (sales || []).forEach(s => {
+    const D = day(s.sale_date);
+    if (s.voided) { D.voids++; return; }
+    D.txn++; const t = +s.total || 0; D.total += t;
+    if (s.payment_method === 'cash') D.cash += t;
+    else if (s.payment_method === 'split') { const c = Math.min(t, +s.cash_received || 0); D.cash += c; D.qr += t - c; }
+    else D.qr += t;
+    D.freebies += (s.rewards || []).length;
+    (s.items || []).forEach(i => {
+      const q = +i.qty || 0, a = +i.amount || (+i.price || 0) * q;
+      if (i.cat === 'daifuku') { D.dSold += q; D.dAmt += a; }
+      else if (i.cat === 'bites') { D.bSold += q; D.bAmt += a; }
+      else { D.oSold += q; D.oAmt += a; }
+      const k = i.cat === 'bites' ? 'Bites ' + i.name : i.name;
+      const o = D.items[k] || (D.items[k] = { qty: 0, amt: 0, cat: i.cat }); o.qty += q; o.amt += a;
+    });
+  });
+  (days || []).forEach(r => {
+    const D = day(r.stock_date); const rec = {};
+    (r.receipts || []).forEach(x => Object.entries(x.items || {}).forEach(([k, q]) => rec[k] = (rec[k] || 0) + (+q || 0)));
+    D.stock = { rec: posPlain(rec), discard: posPlain(r.discard), consume: posPlain(r.consume), closed: !!r.closed };
+  });
+  return Object.values(byDate).filter(D => D.txn || D.voids || D.stock).map(D => {
+    const dPrice = D.dSold ? D.dAmt / D.dSold : DAIFUKU_PRICE, bPrice = D.bSold ? D.bAmt / D.bSold : BITES_PRICE;
+    const st = D.stock || { rec: {}, discard: {}, consume: {} };
+    const part = (cat, sold, price) => {
+      const stockin = st.rec[cat] || 0, consume = st.consume[cat] || 0;
+      const unsold = D.stock && D.stock.closed ? (st.discard[cat] || 0) : Math.max(0, stockin - sold - consume);
+      return { stockin, sold, consume, unsold, stockinAmt: stockin * price, soldAmt: cat === 'daifuku' ? D.dAmt : D.bAmt, consumeAmt: consume * price, unsoldAmt: unsold * price };
+    };
+    const collected = Math.round(D.total * 100) / 100;
+    const extra = [];
+    if (D.oSold) extra.push(`Menu lain: ${D.oSold} item (${fmt(D.oAmt)})`);
+    if (D.freebies) extra.push(`${D.freebies} freebie/reward`);
+    if (D.voids) extra.push(`${D.voids} void`);
+    return {
+      date: D.date, shopId: POS_SHOP_ID, shopName: name, submittedBy: 'POS (auto)', _fromPOS: true,
+      daifuku: part('daifuku', D.dSold, dPrice), bites: part('bites', D.bSold, bPrice),
+      other: { sold: D.oSold, amt: D.oAmt }, posItems: D.items, txn: D.txn,
+      payment: { cash: Math.round(D.cash * 100) / 100, qr: Math.round(D.qr * 100) / 100, collected, expected: collected, diff: 0 },
+      notes: `🧾 Auto dari POS · ${D.txn} transaksi` + (extra.length ? ' · ' + extra.join(' · ') : '')
+    };
+  });
+}
+
 
 // ── STATE ─────────────────────────────────────────────────────────────────────
 const ROLES = { OWNER:'owner', STAFF:'staff', IZZY:'izzy' };
@@ -789,7 +857,7 @@ async function loadReports() {
       <div class="report-row"><div class="report-row-label">Unsold</div><div class="report-row-val">${r.bites.unsold}boxes — ${fmt(r.bites.unsoldAmt)}</div></div>
       ${r.notes?`<div class="report-note">📋 ${r.notes}</div>`:''}`;
     const reportKey = r._dbKey || `sales_report_${r.date}_${r.shopId}`;
-    if(currentUser.role === 'owner') {
+    if(currentUser.role === 'owner' && !r._fromPOS) {
       const delBtn = document.createElement('button');
       delBtn.textContent = '🗑️ Delete Report';
       delBtn.style.cssText = 'margin-top:10px;width:100%;padding:8px;border-radius:20px;border:1.5px solid #e05c6a;background:transparent;color:#e05c6a;font-size:12px;font-weight:600;cursor:pointer;';
@@ -849,7 +917,9 @@ async function loadSummaryData(start, end) {
   if(!reports.length) { c.innerHTML = '<div class="empty-state">🌸 Tiada data untuk tempoh ini</div>'; return; }
 
   let totalSales = 0, totalCash = 0, totalQR = 0;
-  let totalDSold = 0, totalBSold = 0;
+  let totalDSold = 0, totalBSold = 0, totalOSold = 0, totalOAmt = 0;
+  const cafeItems = {};
+  reports.filter(r => r._fromPOS).forEach(r => { totalOSold += r.other.sold; totalOAmt += r.other.amt; Object.entries(r.posItems || {}).forEach(([k, v]) => { const o = cafeItems[k] || (cafeItems[k] = { qty: 0, amt: 0, cat: v.cat }); o.qty += v.qty; o.amt += v.amt; }); });
   const byShop = {};
   const byDate = {};
 
@@ -887,6 +957,7 @@ async function loadSummaryData(start, end) {
     <div class="summary-chips">
       <div class="s-chip"><div class="s-chip-val">${totalDSold}</div><div class="s-chip-lbl">🍡 Daifuku (pcs)</div></div>
       <div class="s-chip"><div class="s-chip-val">${totalBSold}</div><div class="s-chip-lbl">📦 Bites (boxes)</div></div>
+      ${totalOSold ? `<div class="s-chip"><div class="s-chip-val">${totalOSold}</div><div class="s-chip-lbl">🥤 Menu lain cafe</div></div>` : ''}
     </div>
     <div class="chart-card">
       <div class="chart-title">📊 Jualan Harian</div>
@@ -910,6 +981,7 @@ async function loadSummaryData(start, end) {
         </div>
         <div class="shop-summary-amt">${fmt(d.total)}</div>
       </div>`).join('')}
+    ${Object.keys(cafeItems).length ? `<div class="chart-card"><div class="chart-title">☕ Cafe — paling laku</div>${Object.entries(cafeItems).sort((a, b) => b[1].qty - a[1].qty).slice(0, 10).map(([k, v], i) => `<div class="shop-summary-card" style="padding:8px 12px;margin-bottom:6px"><div><div class="shop-summary-name" style="font-size:13px">${i + 1}. ${k}</div><div class="shop-summary-detail">${v.qty} ${v.cat === 'daifuku' ? 'pcs' : v.cat === 'bites' ? 'box' : 'item'}</div></div><div class="shop-summary-amt" style="font-size:13px">${fmt(v.amt)}</div></div>`).join('')}</div>` : ''}
     <button class="pdf-btn" style="margin-top:12px;" onclick="printSummaryPDF('${start}','${end}',${totalSales},${totalCash},${totalQR},${totalDSold},${totalBSold})">📄 Export PDF Summary</button>`;
 
   const dateEntries = Object.entries(byDate).sort(([a],[b])=>a.localeCompare(b));
