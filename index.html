@@ -474,16 +474,22 @@ async function posShopName() {
 function posPlain(m) { const o = {}; Object.entries(m || {}).forEach(([k, q]) => { const kk = k.startsWith('bites|') ? 'bites' : k.startsWith('daifuku|') ? 'daifuku' : 'other'; o[kk] = (o[kk] || 0) + (+q || 0); }); return o; }
 async function loadPosReports(startDate, endDate) {
   const [sales, days, name] = await Promise.all([
-    supaFetch('GET', `mm_pos_sales?sale_date=gte.${startDate}&sale_date=lte.${endDate}&select=sale_date,items,total,payment_method,cash_received,voided,rewards&limit=20000`),
+    supaFetch('GET', `mm_pos_sales?sale_date=gte.${startDate}&sale_date=lte.${endDate}&select=sale_date,items,total,payment_method,payment_detail,cash_received,voided,rewards&limit=20000`),
     supaFetch('GET', `mm_pos_stock_days?stock_date=gte.${startDate}&stock_date=lte.${endDate}&select=stock_date,receipts,discard,consume,closed`),
     posShopName()
   ]);
   if (!sales && !days) return [];
   const byDate = {};
-  const day = d => byDate[d] || (byDate[d] = { date: d, dSold: 0, dAmt: 0, bSold: 0, bAmt: 0, oSold: 0, oAmt: 0, cash: 0, qr: 0, total: 0, txn: 0, voids: 0, freebies: 0, items: {}, stock: null });
+  const day = d => byDate[d] || (byDate[d] = { date: d, dSold: 0, dAmt: 0, bSold: 0, bAmt: 0, oSold: 0, oAmt: 0, cash: 0, qr: 0, total: 0, txn: 0, voids: 0, freebies: 0, items: {}, stock: null, free: { daifuku: 0, bites: 0 }, freeWhy: {} });
   (sales || []).forEach(s => {
     const D = day(s.sale_date);
     if (s.voided) { D.voids++; return; }
+    // POS 'Free' checkout (staff makan / PR / giveaway / sample): not a sale; counts as consumed stock.
+    if (s.payment_method === 'free') {
+      const why = String(s.payment_detail || 'Free').split(' · ')[0];
+      (s.items || []).forEach(i => { const q = +i.qty || 0; if (i.cat === 'daifuku' || i.cat === 'bites') D.free[i.cat] += q; D.freeWhy[why] = (D.freeWhy[why] || 0) + q; });
+      return;
+    }
     D.txn++; const t = +s.total || 0; D.total += t;
     if (s.payment_method === 'cash') D.cash += t;
     else if (s.payment_method === 'split') { const c = Math.min(t, +s.cash_received || 0); D.cash += c; D.qr += t - c; }
@@ -503,11 +509,11 @@ async function loadPosReports(startDate, endDate) {
     (r.receipts || []).forEach(x => Object.entries(x.items || {}).forEach(([k, q]) => rec[k] = (rec[k] || 0) + (+q || 0)));
     D.stock = { rec: posPlain(rec), discard: posPlain(r.discard), consume: posPlain(r.consume), closed: !!r.closed };
   });
-  return Object.values(byDate).filter(D => D.txn || D.voids || D.stock).map(D => {
+  return Object.values(byDate).filter(D => D.txn || D.voids || D.stock || Object.keys(D.freeWhy).length).map(D => {
     const dPrice = D.dSold ? D.dAmt / D.dSold : DAIFUKU_PRICE, bPrice = D.bSold ? D.bAmt / D.bSold : BITES_PRICE;
     const st = D.stock || { rec: {}, discard: {}, consume: {} };
     const part = (cat, sold, price) => {
-      const stockin = st.rec[cat] || 0, consume = st.consume[cat] || 0;
+      const stockin = st.rec[cat] || 0, consume = (st.consume[cat] || 0) + (D.free[cat] || 0);
       const unsold = D.stock && D.stock.closed ? (st.discard[cat] || 0) : Math.max(0, stockin - sold - consume);
       return { stockin, sold, consume, unsold, stockinAmt: stockin * price, soldAmt: cat === 'daifuku' ? D.dAmt : D.bAmt, consumeAmt: consume * price, unsoldAmt: unsold * price };
     };
@@ -515,6 +521,7 @@ async function loadPosReports(startDate, endDate) {
     const extra = [];
     if (D.oSold) extra.push(`Menu lain: ${D.oSold} item (${fmt(D.oAmt)})`);
     if (D.freebies) extra.push(`${D.freebies} freebie/reward`);
+    const fw = Object.entries(D.freeWhy); if (fw.length) extra.push('🎁 Free: ' + fw.map(([w, q]) => `${w} ${q}`).join(', '));
     if (D.voids) extra.push(`${D.voids} void`);
     return {
       date: D.date, shopId: POS_SHOP_ID, shopName: name, submittedBy: 'POS (auto)', _fromPOS: true,
