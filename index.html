@@ -496,6 +496,7 @@ async function loadPosReports(startDate, endDate) {
     else D.qr += t;
     D.freebies += (s.rewards || []).length;
     (s.items || []).forEach(i => {
+      if (i.free) { const q = +i.qty || 0; if (i.cat === 'daifuku' || i.cat === 'bites') D.free[i.cat] += q; D.freeWhy[i.free] = (D.freeWhy[i.free] || 0) + q; return; } // free item inside a paid sale
       const q = +i.qty || 0, a = +i.amount || (+i.price || 0) * q;
       if (i.cat === 'daifuku') { D.dSold += q; D.dAmt += a; }
       else if (i.cat === 'bites') { D.bSold += q; D.bAmt += a; }
