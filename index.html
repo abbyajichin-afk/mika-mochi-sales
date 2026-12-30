@@ -295,8 +295,8 @@ button, input, select, textarea { font-family: inherit; }
           </div>
         </div>
 
-        <!-- SUKIYAKI BOWLS (Tour only) -->
-        <div id="bowl-cards" style="display:none;"></div>
+        <!-- SUKIYAKI BOWLS -->
+        <div id="bowl-cards"></div>
 
         <!-- PAYMENT -->
         <div class="card">
@@ -564,16 +564,13 @@ const DAIFUKU_PRICE = 4.50;
 const BITES_PRICE = 15.00;
 
 // ── SUKIYAKI BOWLS ───────────────────────────────────────────────────────────
-// Prepacked bowls sold by Tour only. Saved in the report as bowls[id] = same shape as daifuku/bites.
+// Prepacked bowls, sold by Tour. Saved in the report as bowls[id] = same shape as daifuku/bites.
 const BOWLS = [
   { id:'rice',  name:'Sukiyaki Beef Rice Bowl',  short:'Rice Bowl',  icon:'🍱', price:15.00 },
   { id:'salad', name:'Sukiyaki Beef Salad Bowl', short:'Salad Bowl', icon:'🥗', price:20.00 },
 ];
-function shopHasBowls(shopId) {
-  const isTour = s => s.id === 'tour' || /tour/i.test(s.name || '');
-  const tours = shopList.filter(isTour);
-  return !tours.length || tours.some(s => s.id === shopId);
-}
+// Shown at every location: matching on the name "Tour" hid the cards from staff. Reports with 0 bowls don't list them.
+function shopHasBowls(shopId) { return !!shopId; }
 function bowlNum(id, f) { const el = document.getElementById(`w-${id}-${f}`); return el ? (+el.value||0) : 0; }
 function bowlOf(r, id) { return (r.bowls && r.bowls[id]) || null; }
 function bowlSold(r, id) { const b = bowlOf(r, id); return b ? (+b.sold||0) : 0; }
@@ -599,7 +596,7 @@ function buildBowlCards() {
       </div>
     </div>`).join('');
 }
-// Show the cards for Tour and fill them from a saved report (or clear them)
+// Show the cards and fill them from a saved report (or clear them)
 function fillBowls(shopId, report) {
   buildBowlCards();
   document.getElementById('bowl-cards').style.display = shopHasBowls(shopId) ? '' : 'none';
