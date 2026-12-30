@@ -474,6 +474,17 @@ async function posShopName() {
   _posShopName = (typeof v === 'string' && v.trim()) ? v.trim() : 'Mika Mochi Cafe';
   return _posShopName;
 }
+// Cafe menu other than Daifuku/Bites, item by item: sold, and consumed (free: staff makan / giveaway). The POS keeps no stock for these, so no Stock In / Unsold.
+function posAddFree(D, i) { if (i.cat === 'daifuku' || i.cat === 'bites') return; const q = +i.qty || 0; const o = D.oFree[i.name] || (D.oFree[i.name] = { qty: 0, amt: 0 }); o.qty += q; o.amt += q * (+i.price || 0); }
+function menuLainList(D) {
+  const m = {};
+  const at = n => m[n] || (m[n] = { name: n, sold: 0, soldAmt: 0, consume: 0, consumeAmt: 0 });
+  Object.entries(D.items).forEach(([n, v]) => { if (v.cat === 'daifuku' || v.cat === 'bites') return; const o = at(n); o.sold += v.qty; o.soldAmt += v.amt; });
+  Object.entries(D.oFree).forEach(([n, v]) => { const o = at(n); o.consume += v.qty; o.consumeAmt += v.amt; });
+  return Object.values(m).sort((a, b) => b.soldAmt - a.soldAmt);
+}
+function escName(t) { return String(t == null ? '' : t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+function menuIcon(n) { return /sukiyaki|rice|bowl/i.test(n) ? '🍱' : /latte|coffee|yogh?urt|lemonade|matcha|drink|tea/i.test(n) ? '🥤' : '🧇'; }
 function posPlain(m) { const o = {}; Object.entries(m || {}).forEach(([k, q]) => { const kk = k.startsWith('bites|') ? 'bites' : k.startsWith('daifuku|') ? 'daifuku' : 'other'; o[kk] = (o[kk] || 0) + (+q || 0); }); return o; }
 async function loadPosReports(startDate, endDate) {
   const [sales, days, name] = await Promise.all([
@@ -483,14 +494,14 @@ async function loadPosReports(startDate, endDate) {
   ]);
   if (!sales && !days) return [];
   const byDate = {};
-  const day = d => byDate[d] || (byDate[d] = { date: d, dSold: 0, dAmt: 0, bSold: 0, bAmt: 0, oSold: 0, oAmt: 0, cash: 0, qr: 0, total: 0, txn: 0, voids: 0, freebies: 0, items: {}, stock: null, free: { daifuku: 0, bites: 0 }, freeWhy: {} });
+  const day = d => byDate[d] || (byDate[d] = { date: d, dSold: 0, dAmt: 0, bSold: 0, bAmt: 0, oSold: 0, oAmt: 0, cash: 0, qr: 0, total: 0, txn: 0, voids: 0, freebies: 0, items: {}, stock: null, free: { daifuku: 0, bites: 0 }, oFree: {}, freeWhy: {} });
   (sales || []).forEach(s => {
     const D = day(s.sale_date);
     if (s.voided) { D.voids++; return; }
     // POS 'Free' checkout (staff makan / PR / giveaway / sample): not a sale; counts as consumed stock.
     if (s.payment_method === 'free') {
       const why = String(s.payment_detail || 'Free').split(' · ')[0];
-      (s.items || []).forEach(i => { const q = +i.qty || 0; if (i.cat === 'daifuku' || i.cat === 'bites') D.free[i.cat] += q; D.freeWhy[why] = (D.freeWhy[why] || 0) + q; });
+      (s.items || []).forEach(i => { const q = +i.qty || 0; if (i.cat === 'daifuku' || i.cat === 'bites') D.free[i.cat] += q; posAddFree(D, i); D.freeWhy[why] = (D.freeWhy[why] || 0) + q; });
       return;
     }
     D.txn++; const t = +s.total || 0; D.total += t;
@@ -499,7 +510,7 @@ async function loadPosReports(startDate, endDate) {
     else D.qr += t;
     D.freebies += (s.rewards || []).length;
     (s.items || []).forEach(i => {
-      if (i.free) { const q = +i.qty || 0; if (i.cat === 'daifuku' || i.cat === 'bites') D.free[i.cat] += q; D.freeWhy[i.free] = (D.freeWhy[i.free] || 0) + q; return; } // free item inside a paid sale
+      if (i.free) { const q = +i.qty || 0; if (i.cat === 'daifuku' || i.cat === 'bites') D.free[i.cat] += q; posAddFree(D, i); D.freeWhy[i.free] = (D.freeWhy[i.free] || 0) + q; return; } // free item inside a paid sale
       const q = +i.qty || 0, a = +i.amount || (+i.price || 0) * q;
       if (i.cat === 'daifuku') { D.dSold += q; D.dAmt += a; }
       else if (i.cat === 'bites') { D.bSold += q; D.bAmt += a; }
@@ -530,7 +541,7 @@ async function loadPosReports(startDate, endDate) {
     return {
       date: D.date, shopId: POS_SHOP_ID, shopName: name, submittedBy: 'POS (auto)', _fromPOS: true,
       daifuku: part('daifuku', D.dSold, dPrice), bites: part('bites', D.bSold, bPrice),
-      other: { sold: D.oSold, amt: D.oAmt }, posItems: D.items, txn: D.txn,
+      other: { sold: D.oSold, amt: D.oAmt }, posItems: D.items, menuLain: menuLainList(D), txn: D.txn,
       payment: { cash: Math.round(D.cash * 100) / 100, qr: Math.round(D.qr * 100) / 100, collected, expected: collected, diff: 0 },
       notes: `🧾 Auto dari POS · ${D.txn} transaksi` + (extra.length ? ' · ' + extra.join(' · ') : '')
     };
@@ -938,6 +949,10 @@ async function loadReports() {
       <div class="report-row"><div class="report-row-label">Sold</div><div class="report-row-val">${w.sold}bowl — ${fmt(w.soldAmt)}</div></div>
       ${w.consume>0?`<div class="report-row"><div class="report-row-label">Consume</div><div class="report-row-val">${w.consume}bowl — ${fmt(w.consumeAmt)}</div></div>`:''}
       <div class="report-row"><div class="report-row-label">Unsold</div><div class="report-row-val">${w.unsold}bowl — ${fmt(w.unsoldAmt)}</div></div>`; }).join('')}
+      ${(r.menuLain||[]).map(m => `
+      <div style="font-size:12px;font-weight:700;color:var(--pink-deep);margin:8px 0 6px;">${menuIcon(m.name)} ${escName(m.name)}</div>
+      <div class="report-row"><div class="report-row-label">Sold</div><div class="report-row-val">${m.sold} — ${fmt(m.soldAmt)}</div></div>
+      ${m.consume>0?`<div class="report-row"><div class="report-row-label">Consume</div><div class="report-row-val">${m.consume} — ${fmt(m.consumeAmt)}</div></div>`:''}`).join('')}
       ${r.notes?`<div class="report-note">📋 ${r.notes}</div>`:''}`;
     const reportKey = r._dbKey || `sales_report_${r.date}_${r.shopId}`;
     if(currentUser.role === 'owner' && !r._fromPOS) {
@@ -1182,6 +1197,9 @@ function printReportsPDF(reports, date) {
         <tr><td>Sold</td><td>${w.sold}bowl</td><td class="amt">${fmt(w.soldAmt)}</td></tr>
         ${w.consume>0?`<tr><td>Consume</td><td>${w.consume}bowl</td><td class="amt">${fmt(w.consumeAmt)}</td></tr>`:''}
         <tr><td>Unsold</td><td>${w.unsold}bowl</td><td class="amt">${fmt(w.unsoldAmt)}</td></tr>`; }).join('')}
+        ${(r.menuLain||[]).map(m => `<tr><th colspan="3">${menuIcon(m.name)} ${escName(m.name)}</th></tr>
+        <tr><td>Sold</td><td>${m.sold}</td><td class="amt">${fmt(m.soldAmt)}</td></tr>
+        ${m.consume>0?`<tr><td>Consume</td><td>${m.consume}</td><td class="amt">${fmt(m.consumeAmt)}</td></tr>`:''}`).join('')}
         <tr><th colspan="3">💰 Pembayaran</th></tr>
         <tr><td>Cash</td><td></td><td class="amt">${fmt(r.payment.cash)}</td></tr>
         <tr><td>QR</td><td></td><td class="amt">${fmt(r.payment.qr)}</td></tr>
