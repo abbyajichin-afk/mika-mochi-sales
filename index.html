@@ -295,6 +295,9 @@ button, input, select, textarea { font-family: inherit; }
           </div>
         </div>
 
+        <!-- SUKIYAKI BOWLS (Tour only) -->
+        <div id="bowl-cards" style="display:none;"></div>
+
         <!-- PAYMENT -->
         <div class="card">
           <div class="card-title">💰 Jualan & Pembayaran</div>
@@ -560,6 +563,73 @@ let activeSetTab = 'pin';
 const DAIFUKU_PRICE = 4.50;
 const BITES_PRICE = 15.00;
 
+// ── SUKIYAKI BOWLS ───────────────────────────────────────────────────────────
+// Prepacked bowls sold by Tour only. Saved in the report as bowls[id] = same shape as daifuku/bites.
+const BOWLS = [
+  { id:'rice',  name:'Sukiyaki Beef Rice Bowl',  short:'Rice Bowl',  icon:'🍱', price:15.00 },
+  { id:'salad', name:'Sukiyaki Beef Salad Bowl', short:'Salad Bowl', icon:'🥗', price:20.00 },
+];
+function shopHasBowls(shopId) {
+  const isTour = s => s.id === 'tour' || /tour/i.test(s.name || '');
+  const tours = shopList.filter(isTour);
+  return !tours.length || tours.some(s => s.id === shopId);
+}
+function bowlNum(id, f) { const el = document.getElementById(`w-${id}-${f}`); return el ? (+el.value||0) : 0; }
+function bowlOf(r, id) { return (r.bowls && r.bowls[id]) || null; }
+function bowlSold(r, id) { const b = bowlOf(r, id); return b ? (+b.sold||0) : 0; }
+function bowlUsed(r, b) { const w = bowlOf(r, b.id); return w && (w.stockin || w.sold || w.consume) ? w : null; }
+function bowlQtyText(q) { return BOWLS.filter(b => q && q[b.id]).map(b => ` | ${b.short}: ${q[b.id]}`).join(''); }
+function buildBowlCards() {
+  const c = document.getElementById('bowl-cards');
+  if(c.childElementCount) return;
+  c.innerHTML = BOWLS.map(b => `
+    <div class="card">
+      <div class="card-title">${b.icon} ${b.name} (RM${b.price}/bowl)</div>
+      <div class="product-section">
+        ${[['stockin','Stock In'],['sold','Sold'],['consume','Consume']].map(([f,l]) => `<div class="qty-row">
+          <div class="qty-label">${l}</div>
+          <input type="number" class="qty-input" id="w-${b.id}-${f}" placeholder="0" oninput="calcBowls()">
+          <div class="qty-val" id="w-${b.id}-${f}-val">RM 0.00</div>
+        </div>`).join('')}
+        <div class="qty-row" style="background:rgba(232,99,138,0.08);border-radius:8px;padding:6px 4px;">
+          <div class="qty-label" style="color:var(--pink-deep);font-weight:700;">Unsold</div>
+          <input type="number" class="qty-input" id="w-${b.id}-unsold" placeholder="0" readonly style="background:var(--cream-dark);color:var(--text-light);">
+          <div class="qty-val" id="w-${b.id}-unsold-val" style="color:var(--pink-deep);font-weight:700;">RM 0.00</div>
+        </div>
+      </div>
+    </div>`).join('');
+}
+// Show the cards for Tour and fill them from a saved report (or clear them)
+function fillBowls(shopId, report) {
+  buildBowlCards();
+  document.getElementById('bowl-cards').style.display = shopHasBowls(shopId) ? '' : 'none';
+  BOWLS.forEach(b => {
+    const w = (shopHasBowls(shopId) && report && bowlOf(report, b.id)) || {};
+    ['stockin','sold','consume'].forEach(f => { document.getElementById(`w-${b.id}-${f}`).value = w[f] || ''; });
+  });
+  calcBowls();
+}
+function calcBowls() {
+  BOWLS.forEach(b => {
+    const v = { stockin: bowlNum(b.id,'stockin'), sold: bowlNum(b.id,'sold'), consume: bowlNum(b.id,'consume') };
+    v.unsold = Math.max(0, v.stockin - v.sold - v.consume);
+    document.getElementById(`w-${b.id}-unsold`).value = v.unsold;
+    Object.keys(v).forEach(f => { document.getElementById(`w-${b.id}-${f}-val`).textContent = fmt(v[f] * b.price); });
+  });
+  calcBalance();
+}
+function bowlsExpected() { return BOWLS.reduce((t, b) => t + bowlNum(b.id,'sold') * b.price, 0); }
+function readBowls() {
+  const out = {};
+  BOWLS.forEach(b => {
+    const stockin = bowlNum(b.id,'stockin'), sold = bowlNum(b.id,'sold'), consume = bowlNum(b.id,'consume');
+    const unsold = Math.max(0, stockin - sold - consume);
+    out[b.id] = { name: b.name, price: b.price, stockin, sold, consume, unsold,
+      stockinAmt: stockin*b.price, soldAmt: sold*b.price, consumeAmt: consume*b.price, unsoldAmt: unsold*b.price };
+  });
+  return out;
+}
+
 // ── UTILS ────────────────────────────────────────────────────────────────────
 function fmt(n) { return 'RM ' + parseFloat(n||0).toFixed(2); }
 function today() { return new Date().toISOString().split('T')[0]; }
@@ -678,7 +748,7 @@ async function checkExistingReport() {
     document.getElementById('pay-cash').value = r.payment.cash || '';
     document.getElementById('pay-qr').value = r.payment.qr || '';
     document.getElementById('report-notes').value = r.notes || '';
-    calcDaifuku(); calcBites();
+    calcDaifuku(); calcBites(); fillBowls(shopId, r);
     if(banner) { banner.style.display='flex'; banner.textContent='✏️ Mode Edit — Report lama dimuatkan. Simpan untuk update.'; }
   } else {
     // Clear form
@@ -686,7 +756,7 @@ async function checkExistingReport() {
       document.getElementById(id).value = '';
     });
     document.getElementById('report-notes').value = '';
-    calcDaifuku(); calcBites();
+    calcDaifuku(); calcBites(); fillBowls(shopId, null);
     if(banner) banner.style.display='none';
   }
 }
@@ -740,7 +810,7 @@ function calcBites() {
 function calcBalance() {
   const dSold = +document.getElementById('d-sold').value||0;
   const bSold = +document.getElementById('b-sold').value||0;
-  const expected = (dSold * DAIFUKU_PRICE) + (bSold * BITES_PRICE);
+  const expected = (dSold * DAIFUKU_PRICE) + (bSold * BITES_PRICE) + bowlsExpected();
   document.getElementById('total-expected').textContent = fmt(expected);
 
   const cash = +document.getElementById('pay-cash').value||0;
@@ -780,7 +850,7 @@ async function submitReport() {
   const qr = +document.getElementById('pay-qr').value||0;
   const notes = document.getElementById('report-notes').value.trim();
 
-  const expected = (dSold * DAIFUKU_PRICE) + (bSold * BITES_PRICE);
+  const expected = (dSold * DAIFUKU_PRICE) + (bSold * BITES_PRICE) + bowlsExpected();
   const collected = cash + qr;
   const diff = parseFloat((collected - expected).toFixed(2));
 
@@ -797,11 +867,13 @@ async function submitReport() {
     payment: { cash, qr, collected, expected, diff },
     notes
   };
+  if(shopHasBowls(shopId)) report.bowls = readBowls();
 
   await saveSalesReport(report);
   alert('✅ Report berjaya dihantar!');
 
   // Reset form
+  fillBowls(shopId, null);
   ['d-stockin','d-sold','d-consume','d-unsold','b-stockin','b-sold','b-consume','b-unsold','pay-cash','pay-qr'].forEach(id => {
     document.getElementById(id).value = '';
   });
@@ -863,6 +935,12 @@ async function loadReports() {
       <div class="report-row"><div class="report-row-label">Sold</div><div class="report-row-val">${r.bites.sold}boxes — ${fmt(r.bites.soldAmt)}</div></div>
       ${r.bites.consume>0?`<div class="report-row"><div class="report-row-label">Consume</div><div class="report-row-val">${r.bites.consume}boxes — ${fmt(r.bites.consumeAmt)}</div></div>`:''}
       <div class="report-row"><div class="report-row-label">Unsold</div><div class="report-row-val">${r.bites.unsold}boxes — ${fmt(r.bites.unsoldAmt)}</div></div>
+      ${BOWLS.map(b => { const w = bowlUsed(r, b); return !w ? '' : `
+      <div style="font-size:12px;font-weight:700;color:var(--pink-deep);margin:8px 0 6px;">${b.icon} ${b.name}</div>
+      <div class="report-row"><div class="report-row-label">Stock In</div><div class="report-row-val">${w.stockin}bowl — ${fmt(w.stockinAmt)}</div></div>
+      <div class="report-row"><div class="report-row-label">Sold</div><div class="report-row-val">${w.sold}bowl — ${fmt(w.soldAmt)}</div></div>
+      ${w.consume>0?`<div class="report-row"><div class="report-row-label">Consume</div><div class="report-row-val">${w.consume}bowl — ${fmt(w.consumeAmt)}</div></div>`:''}
+      <div class="report-row"><div class="report-row-label">Unsold</div><div class="report-row-val">${w.unsold}bowl — ${fmt(w.unsoldAmt)}</div></div>`; }).join('')}
       ${r.notes?`<div class="report-note">📋 ${r.notes}</div>`:''}`;
     const reportKey = r._dbKey || `sales_report_${r.date}_${r.shopId}`;
     if(currentUser.role === 'owner' && !r._fromPOS) {
@@ -930,6 +1008,8 @@ async function loadSummaryData(start, end) {
   reports.filter(r => r._fromPOS).forEach(r => { totalOSold += r.other.sold; totalOAmt += r.other.amt; Object.entries(r.posItems || {}).forEach(([k, v]) => { const o = cafeItems[k] || (cafeItems[k] = { qty: 0, amt: 0, cat: v.cat }); o.qty += v.qty; o.amt += v.amt; }); });
   const byShop = {};
   const byDate = {};
+  const totalBowls = {};
+  BOWLS.forEach(b => totalBowls[b.id] = 0);
 
   reports.forEach(r => {
     totalSales += r.payment.collected;
@@ -948,6 +1028,11 @@ async function loadSummaryData(start, end) {
     byDate[r.date].qr += r.payment.qr;
     byDate[r.date].dSold += r.daifuku.sold;
     byDate[r.date].bSold += r.bites.sold;
+    BOWLS.forEach(b => {
+      const q = bowlSold(r, b.id);
+      totalBowls[b.id] += q;
+      [byShop[r.shopName], byDate[r.date]].forEach(o => { if(!o.bowls) o.bowls = {}; o.bowls[b.id] = (o.bowls[b.id]||0) + q; });
+    });
   });
 
   const shopColors = ['#e8638a','#f4a0b8','#c94070','#d4956a','#5cb87a'];
@@ -967,6 +1052,7 @@ async function loadSummaryData(start, end) {
       <div class="s-chip"><div class="s-chip-val">${totalBSold}</div><div class="s-chip-lbl">📦 Bites (boxes)</div></div>
       ${totalOSold ? `<div class="s-chip"><div class="s-chip-val">${totalOSold}</div><div class="s-chip-lbl">🥤 Menu lain cafe</div></div>` : ''}
     </div>
+    ${BOWLS.some(b => totalBowls[b.id]) ? `<div class="summary-chips">${BOWLS.map(b => `<div class="s-chip"><div class="s-chip-val">${totalBowls[b.id]}</div><div class="s-chip-lbl">${b.icon} ${b.short}</div></div>`).join('')}</div>` : ''}
     <div class="chart-card">
       <div class="chart-title">📊 Jualan Harian</div>
       <div class="bar-chart-wrap"><div class="bar-chart" id="bar-chart-inner"></div></div>
@@ -985,12 +1071,12 @@ async function loadSummaryData(start, end) {
       <div class="shop-summary-card">
         <div>
           <div class="shop-summary-name">${name}</div>
-          <div class="shop-summary-detail">${d.days} hari | Daifuku: ${d.dSold}pcs | Bites: ${d.bSold}boxes</div>
+          <div class="shop-summary-detail">${d.days} hari | Daifuku: ${d.dSold}pcs | Bites: ${d.bSold}boxes${bowlQtyText(d.bowls)}</div>
         </div>
         <div class="shop-summary-amt">${fmt(d.total)}</div>
       </div>`).join('')}
     ${Object.keys(cafeItems).length ? `<div class="chart-card"><div class="chart-title">☕ Cafe — paling laku</div>${Object.entries(cafeItems).sort((a, b) => b[1].qty - a[1].qty).slice(0, 10).map(([k, v], i) => `<div class="shop-summary-card" style="padding:8px 12px;margin-bottom:6px"><div><div class="shop-summary-name" style="font-size:13px">${i + 1}. ${k}</div><div class="shop-summary-detail">${v.qty} ${v.cat === 'daifuku' ? 'pcs' : v.cat === 'bites' ? 'box' : 'item'}</div></div><div class="shop-summary-amt" style="font-size:13px">${fmt(v.amt)}</div></div>`).join('')}</div>` : ''}
-    <button class="pdf-btn" style="margin-top:12px;" onclick="printSummaryPDF('${start}','${end}',${totalSales},${totalCash},${totalQR},${totalDSold},${totalBSold})">📄 Export PDF Summary</button>`;
+    <button class="pdf-btn" style="margin-top:12px;" onclick="printSummaryPDF('${start}','${end}',${totalSales},${totalCash},${totalQR},${totalDSold},${totalBSold},${BOWLS.map(b => totalBowls[b.id]).join(',')})">📄 Export PDF Summary</button>`;
 
   const dateEntries = Object.entries(byDate).sort(([a],[b])=>a.localeCompare(b));
   const maxVal = Math.max(...dateEntries.map(([,d])=>d.total), 1);
@@ -1094,6 +1180,11 @@ function printReportsPDF(reports, date) {
         <tr><td>Sold</td><td>${r.bites.sold}boxes</td><td class="amt">${fmt(r.bites.soldAmt)}</td></tr>
         ${r.bites.consume>0?`<tr><td>Consume</td><td>${r.bites.consume}boxes</td><td class="amt">${fmt(r.bites.consumeAmt)}</td></tr>`:''}
         <tr><td>Unsold</td><td>${r.bites.unsold}boxes</td><td class="amt">${fmt(r.bites.unsoldAmt)}</td></tr>
+        ${BOWLS.map(b => { const w = bowlUsed(r, b); return !w ? '' : `<tr><th colspan="3">${b.icon} ${b.name}</th></tr>
+        <tr><td>Stock In</td><td>${w.stockin}bowl</td><td class="amt">${fmt(w.stockinAmt)}</td></tr>
+        <tr><td>Sold</td><td>${w.sold}bowl</td><td class="amt">${fmt(w.soldAmt)}</td></tr>
+        ${w.consume>0?`<tr><td>Consume</td><td>${w.consume}bowl</td><td class="amt">${fmt(w.consumeAmt)}</td></tr>`:''}
+        <tr><td>Unsold</td><td>${w.unsold}bowl</td><td class="amt">${fmt(w.unsoldAmt)}</td></tr>`; }).join('')}
         <tr><th colspan="3">💰 Pembayaran</th></tr>
         <tr><td>Cash</td><td></td><td class="amt">${fmt(r.payment.cash)}</td></tr>
         <tr><td>QR</td><td></td><td class="amt">${fmt(r.payment.qr)}</td></tr>
@@ -1114,7 +1205,7 @@ function printReportsPDF(reports, date) {
   setTimeout(()=>w.print(),500);
 }
 
-function printSummaryPDF(start, end, totalSales, totalCash, totalQR, totalDSold, totalBSold) {
+function printSummaryPDF(start, end, totalSales, totalCash, totalQR, totalDSold, totalBSold, ...bowlQty) {
   const fmtDate = d => new Date(d).toLocaleDateString('ms-MY',{day:'numeric',month:'long',year:'numeric'});
   let html = `<html><head><title>Summary Report</title>
   <style>
@@ -1144,6 +1235,7 @@ function printSummaryPDF(start, end, totalSales, totalCash, totalQR, totalDSold,
     <div class="chip"><div class="chip-val">${totalDSold}</div><div class="chip-lbl">🍡 Daifuku (pcs)</div></div>
     <div class="chip"><div class="chip-val">${totalBSold}</div><div class="chip-lbl">📦 Bites (boxes)</div></div>
   </div>
+  ${bowlQty.some(q => q) ? `<div class="chips">${BOWLS.map((b, i) => `<div class="chip"><div class="chip-val">${bowlQty[i]||0}</div><div class="chip-lbl">${b.icon} ${b.short}</div></div>`).join('')}</div>` : ''}
   <div class="footer">Dicetak: ${new Date().toLocaleString('ms-MY')} | Mika Mochi</div>
   <br><button onclick="window.print()">🖨️ Print / Save PDF</button></body></html>`;
 
@@ -1346,7 +1438,7 @@ function showChartPopupDay(date, d, col) {
     <div class="chart-popup-row"><span class="chart-popup-lbl">💵 Cash</span><span class="chart-popup-val">${fmt(d.cash)}</span></div>
     <div class="chart-popup-row"><span class="chart-popup-lbl">📱 QR</span><span class="chart-popup-val">${fmt(d.qr)}</span></div>
     <div class="chart-popup-row"><span class="chart-popup-lbl">🍡 Daifuku Sold</span><span class="chart-popup-val">${d.dSold} pcs</span></div>
-    <div class="chart-popup-row"><span class="chart-popup-lbl">📦 Mochi Bites Sold</span><span class="chart-popup-val">${d.bSold} boxes</span></div>`;
+    <div class="chart-popup-row"><span class="chart-popup-lbl">📦 Mochi Bites Sold</span><span class="chart-popup-val">${d.bSold} boxes</span></div>${BOWLS.filter(b => d.bowls && d.bowls[b.id]).map(b => `<div class="chart-popup-row"><span class="chart-popup-lbl">${b.icon} ${b.short} Sold</span><span class="chart-popup-val">${d.bowls[b.id]} bowl</span></div>`).join('')}`;
   document.getElementById('cp-goto').onclick = () => {
     document.getElementById('chart-popup').classList.remove('show');
     document.getElementById('filter-date').value = date;
@@ -1363,7 +1455,7 @@ function showChartPopupShop(name, d, i, color) {
   document.getElementById('cp-total').textContent = fmt(d.total);
   document.getElementById('cp-rows').innerHTML = `
     <div class="chart-popup-row"><span class="chart-popup-lbl">🍡 Daifuku Sold</span><span class="chart-popup-val">${d.dSold} pcs</span></div>
-    <div class="chart-popup-row"><span class="chart-popup-lbl">📦 Mochi Bites Sold</span><span class="chart-popup-val">${d.bSold} boxes</span></div>
+    <div class="chart-popup-row"><span class="chart-popup-lbl">📦 Mochi Bites Sold</span><span class="chart-popup-val">${d.bSold} boxes</span></div>${BOWLS.filter(b => d.bowls && d.bowls[b.id]).map(b => `<div class="chart-popup-row"><span class="chart-popup-lbl">${b.icon} ${b.short} Sold</span><span class="chart-popup-val">${d.bowls[b.id]} bowl</span></div>`).join('')}
     <div class="chart-popup-row"><span class="chart-popup-lbl">📅 Hari Beroperasi</span><span class="chart-popup-val">${d.days} hari</span></div>
     <div class="chart-popup-row"><span class="chart-popup-lbl">📊 Avg/Hari</span><span class="chart-popup-val">${fmt(d.total/d.days)}</span></div>`;
   document.getElementById('cp-goto').onclick = () => {
